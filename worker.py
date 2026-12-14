@@ -1,6 +1,6 @@
 """
 Runs uploaded files through the pipeline in one background thread, one file at a time:
-Ollama answers one Gemma call at a time anyway, and one file takes 30-60 s.
+one at a time keeps the order of uploads and the load on the LLM API predictable.
 """
 
 import logging
@@ -96,8 +96,8 @@ def run(conn, submission_id):
         raise ValueError(f"submission {submission_id} does not exist")
     file_name, sheet, file_bytes = row
     set_step(conn, submission_id, "reading")
-    llm.check_ollama()
-    # the loader reads a path, and the file name is part of what Gemma reads
+    llm.check_models()
+    # the loader reads a path, and the file name is part of what the LLM reads
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / file_name
         path.write_bytes(file_bytes)

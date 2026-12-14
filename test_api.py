@@ -64,7 +64,7 @@ def judge(monkeypatch):
         }
 
     monkeypatch.setattr(extract, "extract_schema", extract_schema)
-    monkeypatch.setattr(llm, "check_ollama", lambda: None)
+    monkeypatch.setattr(llm, "check_models", lambda: None)
     monkeypatch.setattr(
         llm, "embed", lambda texts: numpy.array([vec(1, 0)] * len(texts))
     )

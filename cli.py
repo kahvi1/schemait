@@ -77,7 +77,7 @@ def ingest(conn, path, sheet=None):
         one dict per sheet: sheet, entry_id (None if it failed) and outcome
     """
     path = Path(path)
-    llm.check_ollama()
+    llm.check_models()
     sheets = [sheet] if sheet is not None else input_loader.list_sheets(path)
     if len(sheets) == 1:
         return [ingest_sheet(conn, path, sheets[0])]
@@ -153,6 +153,7 @@ def main(argv=None):
             if any(r["entry_id"] is None for r in results):
                 return 1
         elif args.command == "match":
+            llm.check_claude()  # the judge; matching uses the stored vectors, so no Ollama
             show_match(args.entry_id, matcher.match(conn, args.entry_id))
         elif args.command == "accept":
             verdict, _ = accept.accept(

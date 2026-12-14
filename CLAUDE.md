@@ -113,15 +113,16 @@ What this means; keep it in mind when changing the design:
 
 ## 5. Runtime and environment
 
-Everything runs locally on a MacBook Pro M1 Pro.
+Database and embeddings run locally on a MacBook Pro M1 Pro; the LLM is the Claude API.
 
-- Python 3.15 with `pip` and a `.venv` (Kahvi's choice for this package; do not use `uv` here. The POC notebook ran on 3.12). POC dependencies: pandas, numpy, openpyxl, requests, psycopg[binary], pgvector, jsonschema (+ ipykernel for notebooks).
+- Python 3.15 with `pip` and a `.venv` (Kahvi's choice for this package; do not use `uv` here. The POC notebook ran on 3.12). POC dependencies: pandas, numpy, openpyxl, requests, psycopg[binary], pgvector, jsonschema (+ ipykernel for notebooks); `anthropic` since the switch to Claude.
 - Setup: `python3.15 -m venv .venv`, `source .venv/bin/activate`, `pip install -r requirements.txt`. No `pyproject.toml` and no `pip install -e .`: the modules are plain files in the project folder, so run `python` and `pytest` from there.
 - Adding a dependency: `pip install <name>`, then add the name to `requirements.txt` (one name per line, no quotes: `psycopg[binary]`, not `"psycopg[binary]"`).
 - **PostgreSQL + pgvector in Docker on port 5433**: `docker run -d --name schema-pg -e POSTGRES_PASSWORD=demo -p 5433:5432 -v schemait-pg:/var/lib/postgresql/data pgvector/pgvector:pg17` (pg 17.11, pgvector 0.8.7, checked 9 Nov 2026). The named volume `schemait-pg` keeps the data if the container is removed. Port **5432 is taken by a Homebrew `postgresql@17`** service (17.5, no pgvector, no `postgres` role); do not stop or reuse it. If the container exists: `docker start schema-pg`. Docker Desktop must be running.
 - Database schemas inside the `postgres` database: `schemait` (the package's catalogue), `schemait_test` (created and dropped by every DB test), `scenario` (the POC notebook's tables).
-- **Ollama 0.40.6**, not started automatically: `ollama serve`. Models: `gemma4:26b` (nvfp4, judge and extraction) and `bge-m3` (1024 dims).
-- Typical timings: meaning call 7–20 s, schema call 15–24 s, whole POC run about 3 minutes.
+- **LLM: Claude through the Anthropic API** (since 14 Dec 2026, Kahvi's decision; before that `gemma4:26b` in Ollama). `llm.py` uses the `anthropic` SDK with `claude-opus-5-5`. Credentials are found by the SDK: `ant auth login`, or `ANTHROPIC_API_KEY`. **Extraction and judging are no longer local**: the file name, the sheet name and every value of a sheet are sent to Anthropic, and each call costs money.
+- **Ollama 0.40.6** is still needed, for the embedding model only: `ollama serve`, model `bge-m3` (1024 dims). It is not started automatically.
+- Timings with Claude have not been measured. With Gemma: meaning call 7–20 s, schema call 15–24 s, whole POC run about 3 minutes.
 
 ### Project structure
 
@@ -131,7 +132,7 @@ Flat layout (Kahvi's choice): every module is a file in the project folder, impo
 schemait/
 ├── requirements.txt      dependency names
 ├── input_loader.py       detect the file type, read xlsx/xls/csv with pandas (calamine), list_sheets, pick_sheet, norm_cell, file_context, the Kamus privacy guard
-├── llm.py                chat, check_prompt (refuses what may not fit NUM_CTX), parse_json, chat_json (validate + 1 retry), embed, check_ollama
+├── llm.py                Claude: chat (optionally with a JSON schema enforced by the API), parse_json, chat_json (validate + 1 retry), check_claude; Ollama: embed, check_ollama; check_models (both)
 ├── prompts.py            MEANING_SYSTEM, SCHEMA_SYSTEM, SCHEMA_FORMAT, JUDGE_SYSTEM, JUDGE_SCHEMA (from the POC; the two extraction prompts were changed for sheet names on 14 Dec)
 ├── extract.py            extract_schema(path, sheet, on_step): one sheet; meaning call, then schema call
 ├── catalogue.py          DDL (7 tables incl. submission), connect, init_db, store_card, card, nearest, proposals
@@ -146,7 +147,7 @@ schemait/
 └── data_dummy/           made-up dummy files only, never the real bundle
 ```
 
-Tests: `pytest` runs everything that needs neither Ollama nor a real model; DB tests skip if `schema-pg` is down. Real-model tests are opt-in: `SCHEMAIT_REAL=1 pytest -s`. Rules and accept are tested with fake `llm.chat`, `llm.embed` and `matcher.judge` (via `monkeypatch`); call them as `llm.chat(...)`, never `from llm import chat`, or the fakes don't reach the code.
+Tests: `pytest` runs everything that needs neither Ollama nor Claude (the Anthropic client is faked too); DB tests skip if `schema-pg` is down. Real-model tests are opt-in: `SCHEMAIT_REAL=1 pytest -s`. Rules and accept are tested with fake `llm.chat`, `llm.embed` and `matcher.judge` (via `monkeypatch`); call them as `llm.chat(...)`, never `from llm import chat`, or the fakes don't reach the code.
 
 Differences from the POC (deliberate): proposals are stored in a `proposal` table (an older open one becomes `superseded`), `entry_history.proposal_id` links each decision to the text that was accepted, tables live in schema `schemait`, `init_db` only drops tables with `--reset`, vectors are computed before a transaction opens, and accept refuses a draft that is not a draft, has no open proposal, is `needs_review` without a reviewer verdict, or (enrichment/duplicate only) whose target changed since the proposal was made (run `match` again; the API does that by itself and answers 409).
 
@@ -156,12 +157,12 @@ One sheet becomes one entry, as in the Kamus (an entry is one indicator + one le
 
 - `python cli.py ingest <file>` goes through every sheet in the workbook's order; `--sheet NAME` reads only one. Each sheet is extracted, stored and matched before the next one starts, so into an empty catalogue the first sheet is accepted automatically and the later ones are matched as drafts.
 - A sheet that fails (no data rows, too large, invalid card after the retry) is reported and the others still run; the command then exits with 1. A summary lists every sheet with its entry and outcome.
-- Gemma is told the sheet name (`Sheet name:` line in `file_context`); the two extraction prompts say that a source may be named by the sheet name and that a default name or a bare number means nothing. Proposal texts, the matcher log and `list` name the sheet: `'file.xlsx' (sheet '8')`.
-- `llm.check_prompt` refuses a prompt that is not certain to fit: its size in bytes (an upper bound on its tokens) must be at most NUM_CTX − NUM_PREDICT − 64 = 14,272. Dry run on the real file 1, no model: sheets 3 and 9 (1,542 rows) are refused at the meaning call, sheets 6 and 12 (514 rows, ~10,200 bytes of CSV) at the schema call; the other eight are sent. The bound is conservative: 6 and 12 might fit in reality.
+- The LLM is told the sheet name (`Sheet name:` line in `file_context`); the two extraction prompts say that a source may be named by the sheet name and that a default name or a bare number means nothing. Proposal texts, the matcher log and `list` name the sheet: `'file.xlsx' (sheet '8')`.
+- Sheet size: with Gemma's 16,384-token context, Kab/Kota sheets did not fit (file 1: sheets 3, 6, 9 and 12) and a guard in `llm.py` refused them. That guard was removed with the switch to Claude, whose context window is 1M tokens. A request the API rejects becomes a `ValueError` for that sheet. Not yet run: a Kab/Kota sheet through Claude.
 - The Kamus privacy guard lives in `input_loader.py` and covers the CLI too: a workbook with a sheet named `Otorisasi`/`Struktur dan Elemen` is refused whole, a sheet with a staff-data header is refused.
 - The API is unchanged (contract v1.1.0): one upload is one sheet. `EntryRef` and `matched_file_name` have no sheet field, so two entries of one workbook look the same in the UI's catalogue; that needs a contract change with the UI's owner.
 
-Measured, one run, real Gemma, 14 Dec 2026, a made-up workbook with sheets `Stunting SSGI`, `Stunting SKI`, `Catatan` (empty), `Underweight SSGI`, `5` (121 s in total):
+Measured **with Gemma, before the switch to Claude** (one run, 14 Dec 2026), a made-up workbook with sheets `Stunting SSGI`, `Stunting SKI`, `Catatan` (empty), `Underweight SSGI`, `5` (121 s in total):
 
 | Sheet | Card | Verdict | Expected |
 |---|---|---|---|
@@ -175,6 +176,7 @@ What this run showed:
 - **The judge can be misled by `nama_entitas`.** `matcher.describe` shows the judge `nama_entitas`, which contains the source. When two cards differ in nothing else, Gemma answered "different" because of the source, despite the prompt (3 of 3 calls). Without `nama_entitas` it answered "same" (2 of 2), and underweight vs stunting stayed "different" (1 of 1). `describe` was **not** changed: this is evidence from one pair of made-up sheets.
 - Gemma read the source from the sheet name in two of three sheets that had one.
 - Not measured: the POC's five cases with the changed prompts, and any file from the real bundle.
+- **Nothing has been run with Claude yet** (no credentials were set up on 14 Dec): all of the above describes Gemma and has to be measured again.
 
 Known limits:
 - The matcher still looks at the one nearest accepted entry. As soon as two sources of one indicator are accepted (sheets 8 and 11), a new file may be compared with the wrong one. This is next step 5.
@@ -198,7 +200,9 @@ Naming rules:
 - No standard library names (`io`, `test`).
 - Test files are `test_<module>.py`, so pytest finds them.
 
-### Gemma pitfalls (each cost a debugging round)
+### Gemma pitfalls (history: Gemma was replaced by Claude on 14 Dec 2026)
+
+These explain why the code looked the way it did; they apply again only if a local model returns.
 
 1. **No structured output.** `gemma4:26b` rejects Ollama's `format` parameter ("structured output is unavailable"), for both a JSON schema and `"json"`. Ask for JSON in the prompt (include the schema), cut the object out of the ```json fence, validate with `jsonschema`, retry once listing the problems, then fail loudly. Never store an unvalidated card.
 2. **Thinking loops.** With `think: true`, the schema call ran 26+ minutes: Gemma reached the right answer, then repeated "Wait, `sumber_singkatan`: SSGI ..." until the token budget ran out, never emitting JSON. Use `think: false` and **always set `num_predict`** (POC: 2048); treat `done_reason == "length"` as an error.
@@ -234,7 +238,7 @@ Dropped, do not reintroduce without asking: DataHub as catalogue; DuckDB shaped 
 
 ## 8. Next steps (in this order unless Kahvi decides otherwise)
 
-1. **Package the POC** (built 2–12 Nov 2026 in the flat layout; 134 tests pass with fakes on 14 Dec; the full CLI story has **not yet been run with the real models**) with the same behaviour: config, `loader` (read_sheet, norm_cell), `llm` (chat, chat_json with validation, prompts), `extract`, `catalogue` (DDL, store_card, card), `matcher`, `accept`, a CLI (`init-db`, `ingest <file>`, `match <entry>`, `accept <entry>`), and tests. Test the rules (steps 3–5, accept) with a fake LLM and fake embeddings; keep real-model runs as a separate, opt-in check. Keep `scenario_demo.ipynb` as the demo.
+1. **Package the POC** (built 2–12 Nov 2026 in the flat layout; 140 tests pass with fakes on 14 Dec; the full CLI story has **not yet been run with the real models**) with the same behaviour: config, `loader` (read_sheet, norm_cell), `llm` (chat, chat_json with validation, prompts), `extract`, `catalogue` (DDL, store_card, card), `matcher`, `accept`, a CLI (`init-db`, `ingest <file>`, `match <entry>`, `accept <entry>`), and tests. Test the rules (steps 3–5, accept) with a fake LLM and fake embeddings; keep real-model runs as a separate, opt-in check. Keep `scenario_demo.ipynb` as the demo.
 2. **Measure stability**: extract each test file several times; report how often key fields and verdicts change.
 3. **Hard negative for the threshold**: an unrelated file, so `SIM_THRESHOLD` is actually tested.
 4. **Facts by code or by LLM?** Years, level and code lengths can be measured exactly; decide with the section 8 evidence whether they move to code (with the LLM interpreting) or stay with the LLM (with code checking).
@@ -250,7 +254,7 @@ Open questions for the supervisor: Do producers send revised figures for publish
 - Code, comments, prompts and docs in **English**; reviewer-facing proposals and LLM reasons in **Bahasa Indonesia**. Pusdatin reports use the "Konsolidasi Data" vocabulary (Kurasi, UKE, Walidata, Forum SDPP).
 - Flag problems as issues; never silently fix data or the catalogue.
 - Report results as measured. Do not claim a method works before it has been run with the real models and the numbers are shown; say which run a number comes from (LLM output varies between runs).
-- Every LLM call: temperature 0, `think: false`, `num_predict` set, output validated.
+- Every LLM call: `max_tokens` set, `stop_reason` checked (`refusal` and `max_tokens` are errors), JSON output enforced by the API's structured outputs **and** validated with `jsonschema`. `claude-opus-5-5` rejects `temperature` and cannot have thinking switched off, so the old rule "temperature 0, `think: false`" no longer applies; `EFFORT` in `llm.py` is the setting that remains.
 
 ## 10. How Kahvi works
 

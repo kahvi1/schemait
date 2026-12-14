@@ -2,34 +2,22 @@ import os
 from pathlib import Path
 
 import pytest
-import requests
 
 import extract
 import llm
 from test_input_loader import two_sheet_workbook
+from test_llm import claude_available
 
 DUMMY_DATA_DIR = Path(__file__).parent / "data_dummy"
 
 
-def chat_model_available():
-    """True if Ollama answers and has CHAT_MODEL installed."""
-    try:
-        r = requests.get(f"{llm.OLLAMA_URL}/api/tags", timeout=5)
-        r.raise_for_status()
-    except requests.exceptions.RequestException:
-        return False
-    return llm.CHAT_MODEL in {m["name"] for m in r.json()["models"]}
-
-
 @pytest.fixture(scope="module")
 def ext():
-    """Extract the dummy file once with the real Gemma; every test below reads this result."""
+    """Extract the dummy file once with the real Claude; every test below reads this result."""
     if os.environ.get("SCHEMAIT_REAL") != "1":
         pytest.skip("real-model test, run it with: SCHEMAIT_REAL=1 pytest")
-    if not chat_model_available():
-        pytest.skip(
-            f"Ollama is not running at {llm.OLLAMA_URL} or {llm.CHAT_MODEL} is not installed"
-        )
+    if not claude_available():
+        pytest.skip(llm.NO_CREDENTIALS)
     result = extract.extract_schema(DUMMY_DATA_DIR / "dummy_stunting_provinsi.xlsx")
     print(result["seconds"])
     return result
@@ -75,10 +63,10 @@ def test_region_code_length(ext):
     assert lengths["kode_wil_dagri"] == 2
 
 
-# --- with a fake Gemma: what extract_schema sends and returns
+# --- with a fake LLM: what extract_schema sends and returns
 
 
-def fake_gemma(monkeypatch):
+def fake_llm(monkeypatch):
     """llm.chat and llm.chat_json are recorded instead of sent; returns the list of user prompts."""
     prompts_seen = []
 
@@ -96,7 +84,7 @@ def fake_gemma(monkeypatch):
 
 
 def test_extract_one_sheet_of_several(tmp_path, monkeypatch):
-    seen = fake_gemma(monkeypatch)
+    seen = fake_llm(monkeypatch)
     path = two_sheet_workbook(tmp_path / "two.xlsx")
     result = extract.extract_schema(path, "11")
     assert (result["file_name"], result["sheet"]) == ("two.xlsx", "11")
@@ -106,7 +94,7 @@ def test_extract_one_sheet_of_several(tmp_path, monkeypatch):
 
 
 def test_extract_names_the_only_sheet_and_no_sheet_for_csv(monkeypatch):
-    fake_gemma(monkeypatch)
+    fake_llm(monkeypatch)
     xlsx = extract.extract_schema(DUMMY_DATA_DIR / "dummy_stunting_provinsi.xlsx")
     csv = extract.extract_schema(DUMMY_DATA_DIR / "dummy_stunting_provinsi.csv")
     assert xlsx["sheet"] is not None
@@ -114,6 +102,6 @@ def test_extract_names_the_only_sheet_and_no_sheet_for_csv(monkeypatch):
 
 
 def test_extract_several_sheets_needs_a_sheet(tmp_path, monkeypatch):
-    fake_gemma(monkeypatch)
+    fake_llm(monkeypatch)
     with pytest.raises(ValueError, match="has 2 sheets"):
         extract.extract_schema(two_sheet_workbook(tmp_path / "two.xlsx"))

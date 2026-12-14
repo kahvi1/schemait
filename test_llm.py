@@ -1,5 +1,7 @@
 import os
+from types import SimpleNamespace
 
+import anthropic
 import numpy
 import pytest
 import requests
@@ -41,6 +43,15 @@ def model_available(name):
     return name in names or f"{name}:latest" in names
 
 
+def claude_available():
+    """True if Claude answers with the credentials on this machine."""
+    try:
+        llm.check_claude()
+    except RuntimeError:
+        return False
+    return True
+
+
 def cosine(a, b):
     return float(a @ b / (numpy.linalg.norm(a) * numpy.linalg.norm(b)))
 
@@ -78,7 +89,8 @@ def fake_chat(monkeypatch, answers):
     """Replace llm.chat with a fake that returns `answers` one by one."""
     prompts = []
 
-    def chat(system, user):
+    def chat(system, user, schema=None):
+        assert schema == SCHEMA  # chat_json hands the schema to the API
         prompts.append(user)
         return answers.pop(0)
 
@@ -114,17 +126,109 @@ def test_chat_json_gives_up_after_two_wrong_answers(monkeypatch):
         llm.chat_json("sys", "file text", SCHEMA)
 
 
-def test_check_prompt_refuses_what_may_not_fit():
-    room = llm.NUM_CTX - llm.NUM_PREDICT - llm.TEMPLATE_MARGIN
-    llm.check_prompt("s" * 100, "u" * (room - 100))
-    with pytest.raises(ValueError, match="too large for the model"):
-        llm.check_prompt("s" * 100, "u" * (room - 99))
+# --- llm.chat with a fake Anthropic client: what is sent, and how the reply is read
 
 
-def test_chat_does_not_send_a_prompt_that_is_too_large(monkeypatch):
-    def post(*args, **kwargs):
-        raise AssertionError("the request must not be sent")
+def block(type, text):
+    return SimpleNamespace(type=type, text=text)
 
-    monkeypatch.setattr(requests, "post", post)
-    with pytest.raises(ValueError, match="too large for the model"):
-        llm.chat("system", "2024,11,31.2\n" * 2000)
+
+def fake_client(monkeypatch, reply=None, error=None):
+    """Replace the Anthropic client; returns the list of requests that were made."""
+    requests_made = []
+
+    def create(**request):
+        requests_made.append(request)
+        if error is not None:
+            raise error
+        return reply
+
+    fake = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    monkeypatch.setattr(llm, "client", lambda: fake)
+    return requests_made
+
+
+def reply(*blocks, stop_reason="end_turn"):
+    return SimpleNamespace(content=list(blocks), stop_reason=stop_reason)
+
+
+def test_chat_sends_one_user_message_and_reads_the_text_blocks(monkeypatch):
+    sent = fake_client(
+        monkeypatch, reply(block("thinking", ""), block("text", " Makna berkas. "))
+    )
+    assert llm.chat("system prompt", "file text") == "Makna berkas."
+    request = sent[0]
+    assert request["model"] == llm.CHAT_MODEL == "claude-opus-5-5"
+    assert request["system"] == "system prompt"
+    assert request["messages"] == [{"role": "user", "content": "file text"}]
+    assert request["max_tokens"] == llm.MAX_TOKENS
+    assert request["output_config"] == {"effort": llm.EFFORT}
+    assert request["fallbacks"] == "default"
+    assert request["betas"] == [llm.FALLBACK_BETA]
+    # this model rejects a temperature, so none is sent
+    assert "temperature" not in request
+
+
+def test_chat_with_a_schema_asks_for_structured_output(monkeypatch):
+    sent = fake_client(monkeypatch, reply(block("text", GOOD)))
+    assert llm.chat("sys", "file text", SCHEMA) == GOOD
+    assert sent[0]["output_config"] == {
+        "effort": llm.EFFORT,
+        "format": {"type": "json_schema", "schema": SCHEMA},
+    }
+
+
+@pytest.mark.parametrize(
+    "stop_reason, message", [("refusal", "declined"), ("max_tokens", "cut off")]
+)
+def test_chat_fails_loudly_on_an_unfinished_answer(monkeypatch, stop_reason, message):
+    fake_client(monkeypatch, reply(block("text", "{"), stop_reason=stop_reason))
+    with pytest.raises(RuntimeError, match=message):
+        llm.chat("sys", "file text")
+
+
+def test_chat_json_end_to_end_with_the_fake_client(monkeypatch):
+    sent = fake_client(monkeypatch, reply(block("text", GOOD)))
+    assert llm.chat_json("sys", "file text", SCHEMA)["tahun"] == [2023, 2024]
+    # the schema travels in output_config, not in the prompt text
+    assert sent[0]["messages"][0]["content"] == "file text"
+
+
+def test_check_claude_without_credentials(monkeypatch):
+    def retrieve(model):
+        raise TypeError("Could not resolve authentication method.")
+
+    fake = SimpleNamespace(models=SimpleNamespace(retrieve=retrieve))
+    monkeypatch.setattr(llm, "client", lambda: fake)
+    with pytest.raises(RuntimeError, match="ant auth login"):
+        llm.check_claude()
+
+
+def test_check_models_needs_both(monkeypatch):
+    called = []
+    monkeypatch.setattr(llm, "check_claude", lambda: called.append("claude"))
+    monkeypatch.setattr(llm, "check_ollama", lambda: called.append("ollama"))
+    llm.check_models()
+    assert called == ["claude", "ollama"]
+
+
+def objects(schema):
+    """Every object schema inside a JSON schema."""
+    if isinstance(schema, dict):
+        if schema.get("type") == "object":
+            yield schema
+        for value in schema.values():
+            yield from objects(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            yield from objects(value)
+
+
+def test_the_schemas_fit_structured_outputs():
+    """The API rejects a schema with an object that allows other keys."""
+    import prompts
+
+    for schema in (prompts.SCHEMA_FORMAT, prompts.JUDGE_SCHEMA):
+        found = list(objects(schema))
+        assert found
+        assert all(o.get("additionalProperties") is False for o in found)

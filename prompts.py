@@ -3,7 +3,8 @@ System prompts and the schema card format, from POC cell 11.
 
 Changed since the POC (14 Dec 2026): the two extraction prompts know that the input is one
 sheet of a file and that it has a sheet name. The POC results of 28 Oct 2026 were measured
-with the older wording ("its only sheet", source from the file name only).
+with the older wording ("its only sheet", source from the file name only), and with Gemma;
+the prompts are now sent to Claude (llm.py), with the two schemas enforced by the API.
 """
 
 MEANING_SYSTEM = (
@@ -84,6 +85,7 @@ SCHEMA_FORMAT = {
                     "format_panjang",
                     "keterangan",
                 ],
+                "additionalProperties": False,
             },
         },
     },
@@ -98,6 +100,8 @@ SCHEMA_FORMAT = {
         "tahun",
         "kolom",
     ],
+    # Claude's structured outputs require every object to forbid other keys
+    "additionalProperties": False,
 }
 
 # The judge, from POC cell 16
@@ -116,4 +120,5 @@ JUDGE_SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["verdict", "reason"],
+    "additionalProperties": False,
 }

@@ -19,14 +19,14 @@ def describe(c):
 
 
 def judge(a, b):
-    """Ask Gemma whether entries a and b describe the same indicator."""
+    """Ask Claude whether entries a and b describe the same indicator."""
     prompt = f"DESKRIPSI A:\n{describe(a)}\n\nDESKRIPSI B:\n{describe(b)}"
     return llm.chat_json(prompts.JUDGE_SYSTEM, prompt, prompts.JUDGE_SCHEMA)
 
 
 def decide(new, tgt, similarity, judge_fn, threshold=SIM_THRESHOLD) -> dict[str, Any]:
     """
-    Steps 1-5 of the matcher, without database or Gemma.
+    Steps 1-5 of the matcher, without database or LLM.
 
     Args:
         new: the draft, from catalogue.card

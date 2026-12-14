@@ -6,7 +6,7 @@ import catalogue
 import llm
 import matcher
 from test_catalogue import store, vec
-from test_llm import model_available
+from test_llm import claude_available
 
 # --- the judge
 
@@ -44,7 +44,7 @@ def test_describe():
 def test_judge_sends_both_descriptions(monkeypatch):
     prompts_sent = []
 
-    def fake_chat(system, user):
+    def fake_chat(system, user, schema=None):
         prompts_sent.append(user)
         return '{"verdict": "different", "reason": "Indikatornya berbeda."}'
 
@@ -60,8 +60,8 @@ def test_judge_sends_both_descriptions(monkeypatch):
 def real_judge(a, b):
     if os.environ.get("SCHEMAIT_REAL") != "1":
         pytest.skip("real-model test, run it with: SCHEMAIT_REAL=1 pytest")
-    if not model_available(llm.CHAT_MODEL):
-        pytest.skip(f"Ollama is not running or {llm.CHAT_MODEL} is not installed")
+    if not claude_available():
+        pytest.skip(llm.NO_CREDENTIALS)
     result = matcher.judge(a, b)
     print(result)
     return result

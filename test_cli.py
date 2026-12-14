@@ -42,10 +42,11 @@ def fake_models(monkeypatch, cards, sheets=None):
         }
 
     monkeypatch.setattr(extract, "extract_schema", extract_schema)
+    monkeypatch.setattr(llm, "check_claude", lambda: None)
     monkeypatch.setattr(
         input_loader, "list_sheets", lambda path: sheets.get(Path(path).name, [None])
     )
-    monkeypatch.setattr(llm, "check_ollama", lambda: None)
+    monkeypatch.setattr(llm, "check_models", lambda: None)
     monkeypatch.setattr(
         llm, "embed", lambda texts: numpy.array([vec(1, 0)] * len(texts))
     )
@@ -185,13 +186,13 @@ def test_if_the_first_sheet_fails_the_next_one_seeds_the_catalogue(conn, monkeyp
 
 
 def test_a_missing_file_is_an_error_not_a_traceback(conn, monkeypatch, capsys):
-    monkeypatch.setattr(llm, "check_ollama", lambda: None)
+    monkeypatch.setattr(llm, "check_models", lambda: None)
     assert cli.main(["ingest", "no_such_file.xlsx"]) == 1
     assert "error:" in capsys.readouterr().err
 
 
-def test_real_workbook_with_a_fake_gemma(conn, monkeypatch, tmp_path, capsys):
-    """Only Gemma is faked: the loader reads a real workbook with a data, an empty and a second data sheet."""
+def test_real_workbook_with_a_fake_llm(conn, monkeypatch, tmp_path, capsys):
+    """Only the LLM is faked: the loader reads a real workbook with a data, an empty and a second data sheet."""
     wb = openpyxl.Workbook()
     wb.remove(wb.worksheets[0])
     for name, rows in {
@@ -208,7 +209,7 @@ def test_real_workbook_with_a_fake_gemma(conn, monkeypatch, tmp_path, capsys):
     def chat_json(system, user, schema):
         return SKI_2023 if "Sheet name: 11\n" in user else SEED
 
-    monkeypatch.setattr(llm, "check_ollama", lambda: None)
+    monkeypatch.setattr(llm, "check_models", lambda: None)
     monkeypatch.setattr(llm, "chat", lambda system, user: "Makna.")
     monkeypatch.setattr(llm, "chat_json", chat_json)
     monkeypatch.setattr(
