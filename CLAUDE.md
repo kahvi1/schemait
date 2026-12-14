@@ -120,7 +120,7 @@ Database and embeddings run locally on a MacBook Pro M1 Pro; the LLM is the Clau
 - Adding a dependency: `pip install <name>`, then add the name to `requirements.txt` (one name per line, no quotes: `psycopg[binary]`, not `"psycopg[binary]"`).
 - **PostgreSQL + pgvector in Docker on port 5433**: `docker run -d --name schema-pg -e POSTGRES_PASSWORD=demo -p 5433:5432 -v schemait-pg:/var/lib/postgresql/data pgvector/pgvector:pg17` (pg 17.11, pgvector 0.8.7, checked 9 Nov 2026). The named volume `schemait-pg` keeps the data if the container is removed. Port **5432 is taken by a Homebrew `postgresql@17`** service (17.5, no pgvector, no `postgres` role); do not stop or reuse it. If the container exists: `docker start schema-pg`. Docker Desktop must be running.
 - Database schemas inside the `postgres` database: `schemait` (the package's catalogue), `schemait_test` (created and dropped by every DB test), `scenario` (the POC notebook's tables).
-- **LLM: Claude through the Anthropic API** (since 14 Dec 2026, Kahvi's decision; before that `gemma4:26b` in Ollama). `llm.py` uses the `anthropic` SDK with `claude-opus-5-5`. Credentials are found by the SDK: `ant auth login`, or `ANTHROPIC_API_KEY`. **Extraction and judging are no longer local**: the file name, the sheet name and every value of a sheet are sent to Anthropic, and each call costs money.
+- **LLM: Claude through the Anthropic API** (since 14 Dec 2026, Kahvi's decision; before that `gemma4:26b` in Ollama). `llm.py` uses the `anthropic` SDK with `claude-sonnet-5-5` (Kahvi's choice; `CHAT_MODEL`). Credentials are found by the SDK: `ant auth login`, or `ANTHROPIC_API_KEY`. **Extraction and judging are no longer local**: the file name, the sheet name and every value of a sheet are sent to Anthropic, and each call costs money.
 - **Ollama 0.40.6** is still needed, for the embedding model only: `ollama serve`, model `bge-m3` (1024 dims). It is not started automatically.
 - Timings with Claude have not been measured. With Gemma: meaning call 7–20 s, schema call 15–24 s, whole POC run about 3 minutes.
 
@@ -254,7 +254,7 @@ Open questions for the supervisor: Do producers send revised figures for publish
 - Code, comments, prompts and docs in **English**; reviewer-facing proposals and LLM reasons in **Bahasa Indonesia**. Pusdatin reports use the "Konsolidasi Data" vocabulary (Kurasi, UKE, Walidata, Forum SDPP).
 - Flag problems as issues; never silently fix data or the catalogue.
 - Report results as measured. Do not claim a method works before it has been run with the real models and the numbers are shown; say which run a number comes from (LLM output varies between runs).
-- Every LLM call: `max_tokens` set, `stop_reason` checked (`refusal` and `max_tokens` are errors), JSON output enforced by the API's structured outputs **and** validated with `jsonschema`. `claude-opus-5-5` rejects `temperature` and cannot have thinking switched off, so the old rule "temperature 0, `think: false`" no longer applies; `EFFORT` in `llm.py` is the setting that remains.
+- Every LLM call: `max_tokens` set, `stop_reason` checked (`refusal` and `max_tokens` are errors), JSON output enforced by the API's structured outputs **and** validated with `jsonschema`. `claude-sonnet-5-5` rejects a non-default `temperature` and `thinking: disabled`, so the old rule "temperature 0, `think: false`" no longer applies; `EFFORT` in `llm.py` is the setting that remains.
 
 ## 10. How Kahvi works
 

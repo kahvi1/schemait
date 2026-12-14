@@ -15,9 +15,10 @@ import numpy
 import requests
 from jsonschema import Draft202012Validator
 
-CHAT_MODEL = "claude-opus-5-5"
-# how much Claude thinks before it answers: low, medium, high, xhigh or max. On this model
-# thinking cannot be switched off and `temperature` cannot be set (both are rejected).
+CHAT_MODEL = "claude-sonnet-5-5"
+# how much Claude thinks before it answers: low, medium, high, xhigh or max (the model's own
+# default is high). This model rejects `thinking: disabled` and any `temperature` other than
+# its default, so neither is sent.
 EFFORT = "medium"
 # upper limit for thinking and answer together, far more than a schema card needs
 MAX_TOKENS = 16000

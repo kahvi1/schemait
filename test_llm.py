@@ -158,7 +158,7 @@ def test_chat_sends_one_user_message_and_reads_the_text_blocks(monkeypatch):
     )
     assert llm.chat("system prompt", "file text") == "Makna berkas."
     request = sent[0]
-    assert request["model"] == llm.CHAT_MODEL == "claude-opus-5-5"
+    assert request["model"] == llm.CHAT_MODEL == "claude-sonnet-5-5"
     assert request["system"] == "system prompt"
     assert request["messages"] == [{"role": "user", "content": "file text"}]
     assert request["max_tokens"] == llm.MAX_TOKENS
