@@ -112,3 +112,19 @@ def test_chat_json_gives_up_after_two_wrong_answers(monkeypatch):
     fake_chat(monkeypatch, [BAD, "Maaf, saya tidak bisa."])
     with pytest.raises(ValueError):
         llm.chat_json("sys", "file text", SCHEMA)
+
+
+def test_check_prompt_refuses_what_may_not_fit():
+    room = llm.NUM_CTX - llm.NUM_PREDICT - llm.TEMPLATE_MARGIN
+    llm.check_prompt("s" * 100, "u" * (room - 100))
+    with pytest.raises(ValueError, match="too large for the model"):
+        llm.check_prompt("s" * 100, "u" * (room - 99))
+
+
+def test_chat_does_not_send_a_prompt_that_is_too_large(monkeypatch):
+    def post(*args, **kwargs):
+        raise AssertionError("the request must not be sent")
+
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(ValueError, match="too large for the model"):
+        llm.chat("system", "2024,11,31.2\n" * 2000)

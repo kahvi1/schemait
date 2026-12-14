@@ -6,6 +6,7 @@ import requests
 
 import extract
 import llm
+from test_input_loader import two_sheet_workbook
 
 DUMMY_DATA_DIR = Path(__file__).parent / "data_dummy"
 
@@ -72,3 +73,47 @@ def test_column_roles(ext):
 def test_region_code_length(ext):
     lengths = {k["nama_kolom"]: k["format_panjang"] for k in ext["schema"]["kolom"]}
     assert lengths["kode_wil_dagri"] == 2
+
+
+# --- with a fake Gemma: what extract_schema sends and returns
+
+
+def fake_gemma(monkeypatch):
+    """llm.chat and llm.chat_json are recorded instead of sent; returns the list of user prompts."""
+    prompts_seen = []
+
+    def chat(system, user):
+        prompts_seen.append(user)
+        return "Makna."
+
+    def chat_json(system, user, schema):
+        prompts_seen.append(user)
+        return {"nama_dataset": "X"}
+
+    monkeypatch.setattr(llm, "chat", chat)
+    monkeypatch.setattr(llm, "chat_json", chat_json)
+    return prompts_seen
+
+
+def test_extract_one_sheet_of_several(tmp_path, monkeypatch):
+    seen = fake_gemma(monkeypatch)
+    path = two_sheet_workbook(tmp_path / "two.xlsx")
+    result = extract.extract_schema(path, "11")
+    assert (result["file_name"], result["sheet"]) == ("two.xlsx", "11")
+    # both calls read sheet 11 and are told its name
+    assert all("Sheet name: 11\n" in p and "2023,20.5" in p for p in seen)
+    assert len(seen) == 2
+
+
+def test_extract_names_the_only_sheet_and_no_sheet_for_csv(monkeypatch):
+    fake_gemma(monkeypatch)
+    xlsx = extract.extract_schema(DUMMY_DATA_DIR / "dummy_stunting_provinsi.xlsx")
+    csv = extract.extract_schema(DUMMY_DATA_DIR / "dummy_stunting_provinsi.csv")
+    assert xlsx["sheet"] is not None
+    assert csv["sheet"] is None
+
+
+def test_extract_several_sheets_needs_a_sheet(tmp_path, monkeypatch):
+    fake_gemma(monkeypatch)
+    with pytest.raises(ValueError, match="has 2 sheets"):
+        extract.extract_schema(two_sheet_workbook(tmp_path / "two.xlsx"))

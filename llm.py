@@ -10,10 +10,32 @@ CHAT_MODEL = "gemma4:26b"
 THINK = False
 NUM_CTX = 16384
 NUM_PREDICT = 2048
+# tokens kept free for what Ollama's chat template adds around the two messages
+TEMPLATE_MARGIN = 64
+
+
+def check_prompt(system, user):
+    """
+    Raise ValueError unless the prompt is certain to fit in the context window.
+
+    Ollama cuts a prompt that is too long without an error, and a sheet with rows cut off
+    would give a card with years missing. There is no tokenizer here, so the check uses a
+    bound that always holds: a token is at least one byte, so a prompt of n bytes has at
+    most n tokens. For a sheet of digits and commas the bound is close to the real count.
+    """
+    room = NUM_CTX - NUM_PREDICT - TEMPLATE_MARGIN
+    size = len(system.encode()) + len(user.encode())
+    if size > room:
+        raise ValueError(
+            f"the input is too large for the model: {size} bytes, and only {room} tokens "
+            f"are free (NUM_CTX {NUM_CTX} minus NUM_PREDICT {NUM_PREDICT}); "
+            "it would be cut off, so it is not sent"
+        )
 
 
 def chat(system, user):
     """Send one request to Gemma through Ollama and return the answer text."""
+    check_prompt(system, user)
     body = {
         "model": CHAT_MODEL,
         "messages": [
