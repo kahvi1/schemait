@@ -48,7 +48,7 @@ def decide(new, tgt, similarity, judge_fn, threshold=SIM_THRESHOLD) -> dict[str,
         "log": [],
     }
     log = res["log"].append
-    name = f"'{new['file_name']}'"
+    name = catalogue.label(new)
 
     def finish(verdict, text):
         if res["judge"]:
@@ -66,7 +66,7 @@ def decide(new, tgt, similarity, judge_fn, threshold=SIM_THRESHOLD) -> dict[str,
         )
     res["match_id"], res["similarity"] = tgt["id"], similarity
     log(
-        f"1. nearest: #{tgt['id']} '{tgt['file_name']}', similarity {similarity:.4f} "
+        f"1. nearest: #{tgt['id']} {catalogue.label(tgt)}, similarity {similarity:.4f} "
         f"(threshold {threshold})"
     )
     if similarity < threshold:

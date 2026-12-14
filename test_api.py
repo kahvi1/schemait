@@ -57,6 +57,7 @@ def judge(monkeypatch):
             raise RuntimeError("Ollama is down")
         return {
             "file_name": path.name,
+            "sheet": sheet,
             "meaning": "Berkas uji.",
             "schema": CARDS[path.name],
             "seconds": {"meaning": 0.0, "schema": 0.0},
@@ -238,6 +239,21 @@ def test_upload_needs_a_sheet_when_there_are_several(client):
     assert r.status_code == 202
     s = client.get(f"/submissions/{r.json()['submission_id']}").json()
     assert s["sheet"] == "11"
+
+
+def test_one_upload_per_sheet_gives_one_entry_per_sheet(client, conn):
+    """Contract v1.1.0 has no "all sheets" upload: the same workbook is sent once per sheet."""
+    data = workbook(["8", "11"])
+    for sheet in ("8", "11"):
+        assert upload(client, "seed.xlsx", data, sheet=sheet).status_code == 202
+    rows = conn.execute(
+        "SELECT file_name, sheet, status FROM entry ORDER BY id"
+    ).fetchall()
+    assert rows == [("seed.xlsx", "8", "accepted"), ("seed.xlsx", "11", "draft")]
+    drafts = client.get("/submissions", params={"status": "draft"}).json()["items"]
+    assert [d["sheet"] for d in drafts] == ["11"]
+    detail = client.get(f"/submissions/{drafts[0]['id']}").json()
+    assert "'seed.xlsx' (sheet '11')" in detail["proposal"]["reason"]
 
 
 def test_upload_empty_sheet_field_means_none(client):
