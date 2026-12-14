@@ -3,8 +3,26 @@ from pathlib import Path
 
 import filetype
 import pandas
+from python_calamine import CalamineWorkbook
 
 ALLOWED_FILE_EXT = {"xlsx", "xls", "csv"}
+
+# The Kamus holds staff names, phone numbers and e-mails (CLAUDE.md, Privacy). A workbook
+# with one of these sheets, or a sheet with one of these words in its first row, is refused
+# before any cell below the first row is read.
+PRIVATE_SHEETS = {"otorisasi", "struktur dan elemen"}
+PRIVATE_COLUMNS = ("penanggung jawab", "review by pusdatin")
+
+
+def has_private_sheet(names):
+    """True if one of the sheet names is a Kamus sheet with staff data."""
+    return any(str(n).strip().casefold() in PRIVATE_SHEETS for n in names)
+
+
+def has_private_column(header):
+    """True if the first row of a sheet (a list of cell values) names a staff-data column."""
+    text = " ".join(str(v) for v in header).casefold()
+    return any(c in text for c in PRIVATE_COLUMNS)
 
 
 # validate the input file type. Here is the supported file format list:
@@ -77,6 +95,23 @@ def clean_df(df):
     )
 
 
+def sheet_names(path):
+    """
+    Every sheet name of a workbook, in the workbook's order
+
+    Raises ValueError for a workbook that looks like the Kamus: reading "all sheets" must
+    never reach its staff data.
+    """
+    path = Path(path)
+    names = pandas.ExcelFile(path, engine="calamine").sheet_names
+    if has_private_sheet(names):
+        raise ValueError(
+            f"{path.name} looks like the Kamus Data (it has a sheet with staff data); "
+            "it is not read"
+        )
+    return names
+
+
 def pick_sheet(path, sheet=None):
     """
     The sheet to read from a workbook
@@ -88,7 +123,8 @@ def pick_sheet(path, sheet=None):
     Return:
         the sheet name
     """
-    names = pandas.ExcelFile(path, engine="calamine").sheet_names
+    path = Path(path)
+    names = sheet_names(path)
     if sheet is None:
         if len(names) != 1:
             raise ValueError(
@@ -98,6 +134,44 @@ def pick_sheet(path, sheet=None):
     if sheet not in names:
         raise ValueError(f"{path.name} has no sheet {sheet!r}")
     return sheet
+
+
+def list_sheets(path):
+    """
+    The parts of a file that each become one catalogue entry
+
+    Return:
+        every sheet name of a workbook; [None] for a csv, which has no sheets
+    """
+    path = Path(path)
+    match validate_inputtype(path):
+        case "xlsx" | "xls":
+            return sheet_names(path)
+        case "csv":
+            return [None]
+        case _:
+            raise ValueError(f"{path.name}: file type not supported")
+
+
+def resolve_sheet(path, sheet=None):
+    """The sheet that read_input reads: the chosen or only sheet of a workbook, None for a csv."""
+    path = Path(path)
+    match validate_inputtype(path):
+        case "xlsx" | "xls":
+            return pick_sheet(path, sheet)
+        case "csv":
+            return None
+        case _:
+            raise ValueError(f"{path.name}: file type not supported")
+
+
+def check_header(path, sheet):
+    """Raise ValueError if the first row of this sheet names a staff-data column."""
+    rows = CalamineWorkbook.from_path(path).get_sheet_by_name(sheet).to_python(nrows=1)
+    if rows and has_private_column(rows[0]):
+        raise ValueError(
+            f"{Path(path).name}: sheet {sheet!r} has a staff-data column; it is not read"
+        )
 
 
 def read_input(path, sheet=None):
@@ -112,29 +186,32 @@ def read_input(path, sheet=None):
         pandas.DataFrame
     """
     path = Path(path)
-    file_type = validate_inputtype(path)
-    match file_type:
-        case "xlsx" | "xls":
-            return clean_df(
-                pandas.read_excel(
-                    path,
-                    sheet_name=pick_sheet(path, sheet),
-                    dtype=object,
-                    engine="calamine",
-                )
-            )
-        case "csv":
-            return clean_df(pandas.read_csv(path, dtype=object))
-        case _:
-            raise ValueError(f"{path.name}: file type not supported")
+    sheet = resolve_sheet(path, sheet)
+    if sheet is None:
+        return clean_df(pandas.read_csv(path, dtype=object))
+    check_header(path, sheet)
+    return clean_df(
+        pandas.read_excel(path, sheet_name=sheet, dtype=object, engine="calamine")
+    )
 
 
 def file_context(path, sheet=None):
-    """File name and sheet contents as text, for the LLM"""
+    """
+    File name, sheet name and sheet contents as text, for the LLM
+
+    The sheet name is given because in a workbook with several sheets it can be the only
+    thing that tells two sheets apart. A csv has no sheet name line.
+    """
     path = Path(path)
+    sheet = resolve_sheet(path, sheet)
     df = read_input(path, sheet)
+    where = path.name if sheet is None else f"{path.name}: sheet {sheet!r}"
+    if df.empty:
+        raise ValueError(f"{where} has no data rows")
+    sheet_line = "" if sheet is None else f"Sheet name: {sheet}\n"
     return (
-        f"File name: {path.name}\n\n"
+        f"File name: {path.name}\n"
+        f"{sheet_line}\n"
         f"Sheet contents (CSV, {len(df)} data rows):\n"
         f"{df.to_csv(index=False)}"
     )

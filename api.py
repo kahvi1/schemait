@@ -36,6 +36,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import accept
 import api_models as m
 import catalogue
+import input_loader
 import worker
 
 VERSION = "0.1.0"
@@ -44,11 +45,6 @@ MAX_REPORT_ROWS = 1000
 MAX_REPORT_IDS = 100
 XLSX_MAGIC = b"PK"
 XLS_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
-
-# The Kamus holds staff names, phone numbers and e-mails (CLAUDE.md, Privacy): refuse it
-# by its sheet names and header, without reading any cell below the first row.
-PRIVATE_SHEETS = {"otorisasi", "struktur dan elemen"}
-PRIVATE_COLUMNS = ("penanggung jawab", "review by pusdatin")
 
 # browsers on the same Wi-Fi or hotspot: private-network addresses and .local names
 LAN_ORIGINS = (
@@ -145,7 +141,9 @@ def check_workbook(content, suffix, sheet):
             "Isi file tidak sesuai dengan format workbook yang dinyatakan.",
             "unsupported_media_type",
         ) from None
-    if any(n.strip().casefold() in PRIVATE_SHEETS for n in names):
+    # the Kamus is refused by its sheet names and header (input_loader.PRIVATE_SHEETS),
+    # without reading any cell below the first row
+    if input_loader.has_private_sheet(names):
         raise ApiError(
             422, "Workbook ini tampak seperti Kamus Data (berisi data pribadi staf)."
         )
@@ -159,8 +157,7 @@ def check_workbook(content, suffix, sheet):
     elif sheet not in names:
         raise ApiError(422, f"Sheet {sheet!r} tidak ada di workbook.")
     header = wb.get_sheet_by_name(sheet).to_python(nrows=1)
-    header_text = " ".join(str(v) for v in (header[0] if header else [])).casefold()
-    if any(c in header_text for c in PRIVATE_COLUMNS):
+    if header and input_loader.has_private_column(header[0]):
         raise ApiError(
             422, "Sheet ini berisi kolom data pribadi staf dan tidak diproses."
         )
