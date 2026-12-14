@@ -96,9 +96,10 @@ def ingest(conn, path, sheet=None):
 
 def show_summary(path, results):
     print(f"\n=== Summary of {path.name}: {len(results)} sheets ===")
+    width = max(len(repr(r["sheet"])) for r in results)
     for r in results:
         entry = "-" if r["entry_id"] is None else f"#{r['entry_id']}"
-        print(f"  sheet {r['sheet']!r:<12} {entry:<6} {r['outcome']}")
+        print(f"  sheet {r['sheet']!r:<{width}}  {entry:<6} {r['outcome']}")
     drafts = [r["entry_id"] for r in results if r["outcome"] in accept.VERDICTS]
     if len(drafts) > 1:
         print(

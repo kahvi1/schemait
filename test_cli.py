@@ -152,6 +152,8 @@ def test_ingest_every_sheet_of_a_workbook(conn, monkeypatch, capsys):
     assert "sheet 2 of 3, '8b'" in out
     assert "Berkas 'book.xlsx' (sheet '8b') memperkaya entri #1" in out
     assert "Summary of book.xlsx: 3 sheets" in out
+    # the columns line up whatever the length of the sheet names
+    assert "  sheet '8'   #1     accepted\n  sheet '8b'  #2     enrichment\n" in out
     assert "run `python cli.py match <entry_id>` for the others: #2, #3" in out
 
     assert cli.main(["list"]) == 0

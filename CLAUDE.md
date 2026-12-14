@@ -2,7 +2,7 @@
 
 Context for Claude Code. This project turns the proof of concept in `../milestone_3/scenario_demo.ipynb` into a proper Python package. Read this file first; the notebook and diagrams in `milestone_3` are the reference implementation.
 
-Owner: Kahvi (intern, data and knowledge management team, Pusdatin Bappenas). Last updated: 31 October 2026.
+Owner: Kahvi (intern, data and knowledge management team, Pusdatin Bappenas). Last updated: 14 December 2026.
 
 ---
 
@@ -84,7 +84,7 @@ One database for catalogue and vectors, so accepting a proposal is one transacti
 | Table | Holds |
 |---|---|
 | `dataset` | one row per indicator; `nama_key` = `norm_key(nama_dataset)`, unique |
-| `entry` | one row per file: `status` draft/accepted/merged, `merged_into`, `meaning_text`, `schema` jsonb (the whole card), `disagregasi`, `sumber_key`, `years` jsonb; `dataset_id` is NULL while draft |
+| `entry` | one row per sheet of a file (`file_name`, `sheet`; `sheet` is NULL for a csv): `status` draft/accepted/merged, `merged_into`, `meaning_text`, `schema` jsonb (the whole card), `disagregasi`, `sumber_key`, `years` jsonb; `dataset_id` is NULL while draft |
 | `entry_column` | one row per `kolom` item, PK (entry_id, position) |
 | `embedding` | `vector(1024)` per entry, with `doc_text` and model name |
 | `entry_history` | before/after jsonb of every accepted proposal |
@@ -130,14 +130,14 @@ Flat layout (Kahvi's choice): every module is a file in the project folder, impo
 ```
 schemait/
 ├── requirements.txt      dependency names
-├── input_loader.py       detect the file type, read xlsx/xls/csv with pandas (calamine), pick_sheet, norm_cell, file_context
-├── llm.py                chat, parse_json, chat_json (validate + 1 retry), embed, check_ollama
-├── prompts.py            MEANING_SYSTEM, SCHEMA_SYSTEM, SCHEMA_FORMAT, JUDGE_SYSTEM, JUDGE_SCHEMA (verbatim from the POC)
-├── extract.py            extract_schema(path, sheet, on_step): meaning call, then schema call
+├── input_loader.py       detect the file type, read xlsx/xls/csv with pandas (calamine), list_sheets, pick_sheet, norm_cell, file_context, the Kamus privacy guard
+├── llm.py                chat, check_prompt (refuses what may not fit NUM_CTX), parse_json, chat_json (validate + 1 retry), embed, check_ollama
+├── prompts.py            MEANING_SYSTEM, SCHEMA_SYSTEM, SCHEMA_FORMAT, JUDGE_SYSTEM, JUDGE_SCHEMA (from the POC; the two extraction prompts were changed for sheet names on 14 Dec)
+├── extract.py            extract_schema(path, sheet, on_step): one sheet; meaning call, then schema call
 ├── catalogue.py          DDL (7 tables incl. submission), connect, init_db, store_card, card, nearest, proposals
 ├── matcher.py            describe, judge, decide (pure, steps 1-5), match (stores the proposal)
 ├── accept.py             accept (optionally with the reviewer's own verdict/target), reject, record_auto_accept
-├── cli.py                python cli.py init-db [--reset] | ingest <file> [--sheet] | match | accept [--verdict --target] | reject | list
+├── cli.py                python cli.py init-db [--reset] | ingest <file> [--sheet] (every sheet, or one) | match | accept [--verdict --target] | reject | list
 ├── api.py                FastAPI app, the UI's contract v1.1.0; also serves the built UI and /api/...
 ├── api_models.py         the contract's pydantic models + mapping from catalogue vocabulary
 ├── worker.py             background thread: one upload at a time through extract -> store -> match
@@ -150,6 +150,37 @@ Tests: `pytest` runs everything that needs neither Ollama nor a real model; DB t
 
 Differences from the POC (deliberate): proposals are stored in a `proposal` table (an older open one becomes `superseded`), `entry_history.proposal_id` links each decision to the text that was accepted, tables live in schema `schemait`, `init_db` only drops tables with `--reset`, vectors are computed before a transaction opens, and accept refuses a draft that is not a draft, has no open proposal, is `needs_review` without a reviewer verdict, or (enrichment/duplicate only) whose target changed since the proposal was made (run `match` again; the API does that by itself and answers 409).
 
+### Workbooks with several sheets (built 14 Dec 2026, branch `multi-sheet`)
+
+One sheet becomes one entry, as in the Kamus (an entry is one indicator + one level + one source; `1. Impact_Prevalensi Stunting.xlsx` holds 12 of them). `entry.sheet` records which sheet; it is NULL for a csv and for entries stored before this change.
+
+- `python cli.py ingest <file>` goes through every sheet in the workbook's order; `--sheet NAME` reads only one. Each sheet is extracted, stored and matched before the next one starts, so into an empty catalogue the first sheet is accepted automatically and the later ones are matched as drafts.
+- A sheet that fails (no data rows, too large, invalid card after the retry) is reported and the others still run; the command then exits with 1. A summary lists every sheet with its entry and outcome.
+- Gemma is told the sheet name (`Sheet name:` line in `file_context`); the two extraction prompts say that a source may be named by the sheet name and that a default name or a bare number means nothing. Proposal texts, the matcher log and `list` name the sheet: `'file.xlsx' (sheet '8')`.
+- `llm.check_prompt` refuses a prompt that is not certain to fit: its size in bytes (an upper bound on its tokens) must be at most NUM_CTX − NUM_PREDICT − 64 = 14,272. Dry run on the real file 1, no model: sheets 3 and 9 (1,542 rows) are refused at the meaning call, sheets 6 and 12 (514 rows, ~10,200 bytes of CSV) at the schema call; the other eight are sent. The bound is conservative: 6 and 12 might fit in reality.
+- The Kamus privacy guard lives in `input_loader.py` and covers the CLI too: a workbook with a sheet named `Otorisasi`/`Struktur dan Elemen` is refused whole, a sheet with a staff-data header is refused.
+- The API is unchanged (contract v1.1.0): one upload is one sheet. `EntryRef` and `matched_file_name` have no sheet field, so two entries of one workbook look the same in the UI's catalogue; that needs a contract change with the UI's owner.
+
+Measured, one run, real Gemma, 14 Dec 2026, a made-up workbook with sheets `Stunting SSGI`, `Stunting SKI`, `Catatan` (empty), `Underweight SSGI`, `5` (121 s in total):
+
+| Sheet | Card | Verdict | Expected |
+|---|---|---|---|
+| Stunting SSGI | source SSGI, years 2021/2022/2024 | accepted (catalogue empty) | ✓ |
+| Stunting SKI | source SKI, year 2023; `nama_dataset` and `definisi` identical to the first sheet's (similarity 1.0000) | **new_dataset** (judge: different, "sumber survei yang berbeda") | ✗ new_source |
+| Catatan | – | not stored: no data rows | ✓ |
+| Underweight SSGI | `sumber_singkatan` null although the sheet name says SSGI | new_dataset | ✓ (verdict), ✗ (source) |
+| 5 | "Gizi Balita" from the file name, no source; the sheet name was not interpreted | new_dataset | ✓ |
+
+What this run showed:
+- **The judge can be misled by `nama_entitas`.** `matcher.describe` shows the judge `nama_entitas`, which contains the source. When two cards differ in nothing else, Gemma answered "different" because of the source, despite the prompt (3 of 3 calls). Without `nama_entitas` it answered "same" (2 of 2), and underweight vs stunting stayed "different" (1 of 1). `describe` was **not** changed: this is evidence from one pair of made-up sheets.
+- Gemma read the source from the sheet name in two of three sheets that had one.
+- Not measured: the POC's five cases with the changed prompts, and any file from the real bundle.
+
+Known limits:
+- The matcher still looks at the one nearest accepted entry. As soon as two sources of one indicator are accepted (sheets 8 and 11), a new file may be compared with the wrong one. This is next step 5.
+- Drafts of one workbook are not compared with each other; after accepting one, run `match` again for the others (the summary says which).
+- A real bundle file names no source and its sheet names are Kamus IDs, so expect `needs_review` at the source rule.
+
 ### HTTP API for the UI (built 12 Nov 2026)
 
 The UI is Kahvi's teammate's repo github.com/Dinars34/schema-matcher (React, `web/`); its `contract/` (CONTRACT.md, openapi.json v1.1.0, smoke_test.py) is the API's specification. `api.py` matches its OpenAPI paths, operation ids, parameters and models exactly; `contract/smoke_test.py` passes on all tiers.
@@ -157,7 +188,7 @@ The UI is Kahvi's teammate's repo github.com/Dinars34/schema-matcher (React, `we
 - Run: `uvicorn api:app --host 0.0.0.0 --port 8000` (`0.0.0.0` = reachable from the same Wi-Fi/hotspot at `http://<mac-ip>:8000` or `http://kahvi.local:8000`). `SCHEMAIT_UI_DIR=<repo>/web/dist` also serves the built UI (`npm ci --legacy-peer-deps && npm run build` in `web/`; their lockfile has a TypeScript peer conflict). Pages are served for requests that accept HTML; `/api/...` is the API without the prefix (the UI's default base URL).
 - CORS allows private-network origins only (10.x, 192.168.x, 172.16-31.x, localhost, *.local), plus `SCHEMAIT_CORS_ORIGINS`. A public HTTPS website cannot call this server (mixed content / local-network rules).
 - No authentication: `decided_by` is self-declared. Use only on a trusted network or hotspot.
-- Uploads: .xlsx/.xls only, 50 MiB, content checked with calamine, stored as `bytea` in `submission`. A workbook with several sheets needs `sheet`. Workbooks with a sheet named `Otorisasi`/`Struktur dan Elemen`, or a header containing "Penanggung Jawab"/"Review by Pusdatin", are refused (Kamus privacy; only sheet names and the first row are read).
+- Uploads: .xlsx/.xls only, 50 MiB, content checked with calamine, stored as `bytea` in `submission`. A workbook with several sheets needs `sheet`: contract v1.1.0 has no "all sheets" upload, so the same workbook is uploaded once per sheet (the bytes are stored once per upload). Workbooks with a sheet named `Otorisasi`/`Struktur dan Elemen`, or a header containing "Penanggung Jawab"/"Review by Pusdatin", are refused (Kamus privacy; only sheet names and the first row are read).
 - Decisions agreed with Kahvi (12 Nov): a reviewer may accept any proposal with their own verdict and target (history keeps `proposed_verdict`); reject deletes the draft but keeps the submission (proposal + decision) and writes a `rejected` row on the target's history; the first file into an empty catalogue is accepted automatically (`decided_by: system`, history `auto_accepted`).
 - Catalog endpoints show accepted entries only. Jobs still `processing` when the server restarts are marked failed (re-upload).
 
@@ -203,7 +234,7 @@ Dropped, do not reintroduce without asking: DataHub as catalogue; DuckDB shaped 
 
 ## 8. Next steps (in this order unless Kahvi decides otherwise)
 
-1. **Package the POC** (built 2–12 Nov 2026 in the flat layout; 64 tests pass with fakes; the full CLI story has **not yet been run with the real models**) with the same behaviour: config, `loader` (read_sheet, norm_cell), `llm` (chat, chat_json with validation, prompts), `extract`, `catalogue` (DDL, store_card, card), `matcher`, `accept`, a CLI (`init-db`, `ingest <file>`, `match <entry>`, `accept <entry>`), and tests. Test the rules (steps 3–5, accept) with a fake LLM and fake embeddings; keep real-model runs as a separate, opt-in check. Keep `scenario_demo.ipynb` as the demo.
+1. **Package the POC** (built 2–12 Nov 2026 in the flat layout; 134 tests pass with fakes on 14 Dec; the full CLI story has **not yet been run with the real models**) with the same behaviour: config, `loader` (read_sheet, norm_cell), `llm` (chat, chat_json with validation, prompts), `extract`, `catalogue` (DDL, store_card, card), `matcher`, `accept`, a CLI (`init-db`, `ingest <file>`, `match <entry>`, `accept <entry>`), and tests. Test the rules (steps 3–5, accept) with a fake LLM and fake embeddings; keep real-model runs as a separate, opt-in check. Keep `scenario_demo.ipynb` as the demo.
 2. **Measure stability**: extract each test file several times; report how often key fields and verdicts change.
 3. **Hard negative for the threshold**: an unrelated file, so `SIM_THRESHOLD` is actually tested.
 4. **Facts by code or by LLM?** Years, level and code lengths can be measured exactly; decide with the section 8 evidence whether they move to code (with the LLM interpreting) or stay with the LLM (with code checking).
