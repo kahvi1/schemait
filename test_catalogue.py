@@ -133,6 +133,27 @@ def test_store_card_accepted(conn, fake_embed):
     assert emb[2].dimensions() == llm.EMBED_DIM
 
 
+def test_store_card_keeps_the_sheet(conn, fake_embed):
+    """Two sheets of one workbook are two entries, told apart by `sheet`."""
+    a = catalogue.store_card(conn, {**EXT, "sheet": "8"}, "accepted")
+    b = catalogue.store_card(conn, {**EXT, "sheet": "11"}, "draft")
+    c = catalogue.store_card(conn, EXT, "draft")  # a csv has no sheet
+    assert [catalogue.card(conn, i)["sheet"] for i in (a, b, c)] == ["8", "11", None]
+    assert [r["sheet"] for r in catalogue.list_entries(conn)] == ["8", "11", None]
+
+
+def test_label():
+    assert catalogue.label({"file_name": "a.xlsx", "sheet": "8"}) == "'a.xlsx' (sheet '8')"
+    assert catalogue.label({"file_name": "a.csv", "sheet": None}) == "'a.csv'"
+
+
+def test_init_db_adds_the_sheet_column_to_an_older_catalogue(conn):
+    """A catalogue made before entries had a sheet gets the column, and keeps its rows."""
+    conn.execute("ALTER TABLE entry DROP COLUMN sheet")
+    catalogue.init_db(conn)
+    assert conn.execute("SELECT sheet FROM entry").fetchall() == []
+
+
 def test_store_card_draft_has_no_dataset(conn, fake_embed):
     entry_id = catalogue.store_card(conn, EXT, "draft")
     row = conn.execute(

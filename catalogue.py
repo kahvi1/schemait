@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS entry (
     id            serial PRIMARY KEY,
     dataset_id    int REFERENCES dataset(id),   -- NULL while the entry is a draft
     file_name     text NOT NULL,
+    sheet         text,                         -- the sheet this entry was read from; NULL for csv
     status        text NOT NULL CHECK (status IN ('draft', 'accepted', 'merged')),
     merged_into   int REFERENCES entry(id),
     meaning_text  text NOT NULL,                -- extraction call 1
@@ -106,6 +107,8 @@ CREATE TABLE IF NOT EXISTS entry_history (
 -- catalogues created before the submission table existed
 ALTER TABLE entry_history ADD COLUMN IF NOT EXISTS submission_id text REFERENCES submission(id);
 ALTER TABLE entry_history ADD COLUMN IF NOT EXISTS proposed_verdict text;
+-- catalogues created when one file was one entry; their entries keep sheet = NULL
+ALTER TABLE entry ADD COLUMN IF NOT EXISTS sheet text;
 """
 
 DROP = """
@@ -158,9 +161,20 @@ def upsert_dataset(conn, nama):
     return row[0]
 
 
+def label(card):
+    """How an entry is named to a person: the file, and the sheet if it came from a workbook."""
+    name = f"'{card['file_name']}'"
+    if card.get("sheet") is not None:
+        name += f" (sheet '{card['sheet']}')"
+    return name
+
+
 # ext stands for extract
 def store_card(conn, ext, status):
-    """Write one extraction as an entry with its columns and embedding. Returns the entry id."""
+    """
+    Write one extraction (one sheet of one file) as an entry with its columns and embedding.
+    Returns the entry id.
+    """
     card = ext["schema"]
     doc = embed_text(card)
     vector = llm.embed([doc])[0]
@@ -169,12 +183,13 @@ def store_card(conn, ext, status):
             upsert_dataset(conn, card["nama_dataset"]) if status == "accepted" else None
         )
         row = conn.execute(
-            """INSERT INTO entry (dataset_id, file_name, status, meaning_text, schema,
+            """INSERT INTO entry (dataset_id, file_name, sheet, status, meaning_text, schema,
                                     disagregasi, sumber_key, years)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
             (
                 dataset_id,
                 ext["file_name"],
+                ext.get("sheet"),  # None for a csv
                 status,
                 ext["meaning"],
                 Jsonb(card),
@@ -292,7 +307,7 @@ def list_entries(conn):
     """One row per entry with its latest proposal's verdict, for `cli.py list`."""
     with conn.cursor(row_factory=dict_row) as cur:
         return cur.execute(
-            """SELECT e.id, e.file_name, e.status, e.merged_into, e.years,
+            """SELECT e.id, e.file_name, e.sheet, e.status, e.merged_into, e.years,
                       (SELECT p.verdict FROM proposal p WHERE p.entry_id = e.id
                        ORDER BY p.id DESC LIMIT 1) AS verdict
             FROM entry e ORDER BY e.id"""
